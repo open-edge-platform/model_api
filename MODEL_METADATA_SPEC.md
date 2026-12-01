@@ -126,11 +126,6 @@ here is the wire format for this contract.
 7. [Per-model mapping table](#per-model-mapping-table)
    - [Additional wrappers](#additional-wrappers)
 8. [Governance notes for external clients](#governance-notes-for-external-clients)
-9. [Migration plan for existing Python modules](#migration-plan-for-existing-python-modules)
-    - [Classification](#classification-migration)
-    - [Segmentation](#semantic-segmentation-migration)
-    - [Detection](#detection-migration)
-    - [Instance Segmentation](#instance-segmentation-migration)
 
 ---
 
