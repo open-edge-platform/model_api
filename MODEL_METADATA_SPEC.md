@@ -119,10 +119,8 @@ here is the wire format for this contract.
    - [`decoder_constants`](#decoder_constants)
 6. [Output description](#output-description)
    - [Result types (not metadata)](#result-types-not-metadata)
-   - [Result schema definitions](#result-schema-definitions)
+   - [Result field semantics](#result-field-semantics)
    - [`labels`](#labels)
-   - [`output_coordinate_space`](#output_coordinate_space)
-   - [`output_value_range`](#output_value_range)
 7. [Per-model mapping table](#per-model-mapping-table)
    - [Additional wrappers](#additional-wrappers)
 8. [Governance notes for external clients](#governance-notes-for-external-clients)
@@ -486,7 +484,7 @@ plus the detailed per-stage fields.
 - **What it does:** Lets a client validate and index tensors deterministically and
   replaces the shape/precision checks currently scattered in constructors (e.g.
   Ultralytics requires `f32` and rank 3). Symbols `C` (classes) MUST be resolvable
-  from `labels` / `decoder_constants`, not inferred from shapes. For
+  from `labels`, not inferred from shapes. For
   `ultralytics_segmentation`, `M` MUST match `decoder_constants.mask_channels`.
 - **Used by:** **Detection** (every decoder), **Instance Segmentation** (mask
   stacks). Informational for simple single-vector classifiers.
@@ -638,7 +636,8 @@ plus the detailed per-stage fields.
   normalized to model input size, `_pixel` = model-input pixels.
 - **Description:** Encoding of bounding boxes in the raw output.
 - **What it does:** Tells the decoder how to interpret and convert box coordinates
-  to `xyxy` before rescaling into `output_coordinate_space`.
+  to ordered corners in the original image coordinate system, applying clipping
+  and configured duplicate removal.
 - **Used by:** **Detection** and **Instance Segmentation** — any model emitting
   boxes: SSD (`xyxy_norm`), Ultralytics/YOLOX (`cxcywh_pixel`),
   MaskRCNN/DETRInstSeg (`xyxy_pixel`).
@@ -754,36 +753,148 @@ plus the detailed per-stage fields.
 ### `decoder_constants`
 
 - **Stage:** Post
-- **Type:** XML object (free-form, decoder-specific); field names are child
-  element names and lists use indexed `item0`, `item1`, etc. child elements.
-- **Possible values (examples):**
-  - MaskRCNN:
-    `<decoder_constants><expand_box_scale value="auto" /></decoder_constants>`
-  - Semantic Segmentation:
-    `<decoder_constants><blur_strength value="-1" /></decoder_constants>`
-  - YOLOX:
-    `<decoder_constants><strides><item0 value="8" /><item1 value="16" /><item2 value="32" /></strides></decoder_constants>`
-  - Ultralytics instance segmentation:
-    `<decoder_constants><mask_channels value="32" /></decoder_constants>`
-- **Description:** Externalizes constants that are currently hardcoded in Python and
-  therefore invisible to non-shared-codebase clients.
-- **What it does:** Provides decoder-specific constants needed to reproduce
-  mask or YOLO-family decoding.
-- **Used by:** **MaskRCNN/DETRInstSeg** (mask constants), **Semantic Segmentation**
-  (`blur_strength`), **YOLO family** (grids / strides / class count), and
-  **Ultralytics instance segmentation** (`mask_channels`; typically `32`). Not
-  needed by plain Classification.
-- **Required:** Required whenever the chosen `decoder` relies on such constants.
+- **Type:** Closed XML object. Only the child elements and scalar types defined
+  below are valid; unknown children MUST be rejected.
+- **Description:** Carries the explicit decoder parameters needed to interpret
+  model outputs. Class count comes from `labels`; thresholds, NMS settings, and
+  `mask_threshold` are defined in their own properties and MUST NOT be duplicated
+  here.
+- **Per-decoder contents:** The listed child is required for that decoder; every
+  decoder listed as having no constants MUST omit `decoder_constants`.
+
+  | Decoder | Required constants |
+  |---|---|
+  | `topk`, `multilabel`, `ssd_boxes`, `ultralytics`, `detr_fullmask`, `none` | None |
+  | `seg_argmax` | `blur_strength`: integer `-1` or positive integer; `-1` disables blur. |
+  | `yolox` | `strides`: exactly three entries, in order `[8, 16, 32]`. These are the grid strides used to decode prediction rows. |
+  | `maskrcnn_crop` | `expand_box_scale`: positive decimal or the string `auto`; `auto` is `(M + 2) / M` for raw-mask side length `M`. |
+  | `ultralytics_segmentation` | `mask_channels`: positive integer `M`, matching the coefficient count and prototype-channel count. |
+
+- **XML examples:**
+
+  ```xml
+  <decoder_constants>
+    <blur_strength value="-1" />
+  </decoder_constants>
+
+  <decoder_constants>
+    <strides>
+      <item0 value="8" />
+      <item1 value="16" />
+      <item2 value="32" />
+    </strides>
+  </decoder_constants>
+
+  <decoder_constants>
+    <expand_box_scale value="auto" />
+  </decoder_constants>
+
+  <decoder_constants>
+    <mask_channels value="32" />
+  </decoder_constants>
+  ```
+
+- **Schema types:** The following closed XSD type definition is normative for
+  the `decoder_constants` element. It rejects unknown constant names and
+  validates the value type and YOLOX stride list shape. The per-decoder
+  required/forbidden-child rules in the table above are additional semantic
+  constraints that validators MUST enforce together with this XSD.
+
+  ```xml
+  <xs:simpleType name="PositiveDecimal">
+    <xs:restriction base="xs:decimal">
+      <xs:minExclusive value="0" />
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="ExpandBoxScaleValue">
+    <xs:union memberTypes="PositiveDecimal">
+      <xs:simpleType>
+        <xs:restriction base="xs:string">
+          <xs:enumeration value="auto" />
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:union>
+  </xs:simpleType>
+  <xs:simpleType name="BlurStrengthValue">
+    <xs:union memberTypes="xs:positiveInteger">
+      <xs:simpleType>
+        <xs:restriction base="xs:integer">
+          <xs:enumeration value="-1" />
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:union>
+  </xs:simpleType>
+  <xs:simpleType name="Stride8">
+    <xs:restriction base="xs:positiveInteger">
+      <xs:enumeration value="8" />
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Stride16">
+    <xs:restriction base="xs:positiveInteger">
+      <xs:enumeration value="16" />
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Stride32">
+    <xs:restriction base="xs:positiveInteger">
+      <xs:enumeration value="32" />
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:complexType name="DecoderConstantsType">
+    <xs:all>
+      <xs:element name="blur_strength" minOccurs="0">
+        <xs:complexType>
+          <xs:attribute name="value" type="BlurStrengthValue" use="required" />
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="expand_box_scale" minOccurs="0">
+        <xs:complexType>
+          <xs:attribute name="value" type="ExpandBoxScaleValue" use="required" />
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="mask_channels" minOccurs="0">
+        <xs:complexType>
+          <xs:attribute name="value" type="xs:positiveInteger" use="required" />
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="strides" minOccurs="0">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="item0">
+              <xs:complexType>
+                <xs:attribute name="value" type="Stride8" use="required" />
+              </xs:complexType>
+            </xs:element>
+            <xs:element name="item1">
+              <xs:complexType>
+                <xs:attribute name="value" type="Stride16" use="required" />
+              </xs:complexType>
+            </xs:element>
+            <xs:element name="item2">
+              <xs:complexType>
+                <xs:attribute name="value" type="Stride32" use="required" />
+              </xs:complexType>
+            </xs:element>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:all>
+  </xs:complexType>
+  <xs:element name="decoder_constants" type="DecoderConstantsType" />
+  ```
+
+- **Required:** Required exactly when required by the selected decoder in the
+  table above; otherwise it MUST be absent.
 
 > **YOLO family — values to capture at export.** All models are re-exported to
 > carry the new metadata, so re-export itself is not YOLO-specific. What *is*
 > specific is where these wrappers get their parameters today:
-> - `YOLOX`: strides `[8, 16, 32]` and grids built from the input size.
+> - `YOLOX`: strides `[8, 16, 32]` and grids built from the input size. The
+>   supported decoder requires exactly these strides in this order.
 >
 > A metadata-only detection pipeline **cannot** perform this introspection, so
-> these fields MUST be captured explicitly in `decoder_constants` (and output
-> order in `output_roles`). Ultralytics detection (v5/8/11) needs only `labels`
-> and `output_layout`; Ultralytics instance segmentation additionally declares
+> stride values MUST be present in `decoder_constants` (and output order in
+> `output_roles`). Ultralytics detection (v5/8/11) needs only `labels` and
+> `output_layout`; Ultralytics instance segmentation additionally declares
 > `mask_channels` and the `mask_coefficients` / `mask_prototypes` roles.
 > YOLOX exports MUST provide objectness and class probabilities (already passed
 > through sigmoid in the model graph); the client multiplies those probabilities
@@ -795,82 +906,79 @@ plus the detailed per-stage fields.
 
 ### Result types (not metadata)
 
-The result type is **not** a metadata field. Each task pipeline returns a
-**fixed, task-defined result type**, so there is nothing for the model to declare:
+The result type and programming-language representation are **not** metadata.
+Each task has a set of semantic output fields, but a client MAY map those fields
+to its own classes, structs, arrays, and numeric types:
 
-- **Model API** hardcodes one result class per pipeline.
-- **Other clients** implement their own result types from the field definitions
-  in [Result schema definitions](#result-schema-definitions) below; those
-  definitions are the normative contract.
+- **Model API** currently uses one result class per pipeline.
+- **Other clients** implement the semantic contract in
+  [Result field semantics](#result-field-semantics) below using representations
+  appropriate to their language and API.
 
-The result type follows from metadata that is already present:
+The output category follows from metadata that is already present:
 
-| Selected by | Result type |
+| Selected by | Output category |
 |---|---|
-| `task = classification` | `ClassificationResult` |
-| `task = semantic_segmentation` | `SegmentationResult` |
-| `task = detection` | `DetectionResult` |
-| `task = instance_segmentation` | `InstanceSegmentationResult` |
+| `task = classification` | Classification outputs |
+| `task = semantic_segmentation` | Semantic segmentation outputs |
+| `task = detection` | Detection outputs |
+| `task = instance_segmentation` | Instance segmentation outputs |
 
 Optional fields inside a result type are controlled by other metadata
 (e.g. `return_soft_prediction`, `output_raw_scores`, XAI `output_roles`) and are
-left empty when not produced; the result type itself never changes.
+omitted or empty when not produced; the task's semantic output fields do not
+change.
 
-### Result schema definitions
+### Result field semantics
 
-> **Mapping to current Python classes.** The schema names below are documentation
-> names for the normative, language-agnostic contract; they are not written into
-> model metadata. They map to the existing `model_api` result classes
-> as follows: `SegmentationResult` → `ImageResultWithSoftPrediction`; the others
-> keep the same name (`ClassificationResult`, `DetectionResult`,
-> `InstanceSegmentationResult`). External clients MUST
-> rely on the field definitions here, not on the Python class names.
+The following meanings and relationships are normative; names in code and
+numeric storage types are implementation choices. `N` is the number of retained
+detections/instances, `H`/`W` are original image dimensions, and `C` is the
+number of classes. Optional fields may be omitted or empty when not produced.
 
-Each schema below lists its fields as `name: type [shape] — meaning`. `N` = number
-of instances/detections, `H`/`W` = original image height/width, `C` = number of
-classes. Optional fields MAY be empty arrays when the model does not produce them
-(e.g. XAI maps).
+#### Classification
+- `top_labels` — predictions ranked according to the selected classification
+  decoder; each entry has a class `id`, its `name` when available, and a
+  confidence `score` in `[0,1]`.
+- `saliency_map` (optional) — per-class XAI activation maps.
+- `feature_vector` (optional) — penultimate model features.
+- `raw_scores` (optional) — the full activated score vector when
+  `output_raw_scores` is enabled; values follow the declared `activation`.
 
-#### `ClassificationResult`
-- `top_labels: array<Label>` — ranked predictions; each `Label` =
-  `{ id: int, name: string, score: f32[0,1] }`.
-- `saliency_map: u8[N_classes,h,w]` (optional) — per-class XAI map, empty if absent.
-- `feature_vector: f32[D]` (optional) — penultimate features, empty if absent.
-- `raw_scores: f32[C]` (optional) — full probability/logit vector, empty if absent.
+#### Semantic segmentation
+- `result_image` — a hard per-pixel class index produced by argmax.
+- `soft_prediction` (optional) — per-class probabilities or a single-channel
+  confidence map, when `return_soft_prediction` is enabled.
+- `saliency_map` (optional) — activation map.
+- `feature_vector` (optional) — model features.
 
-#### `SegmentationResult`
-- `result_image: i32[H,W]` — per-pixel hard class index (argmax).
-- `soft_prediction: f32[H,W,C] | u8[H,W]` (optional) — per-class probabilities or
-  single-channel confidence; present iff the model returns soft predictions.
-- `saliency_map: u8[H,W]` (optional) — activation map, empty if absent.
-- `feature_vector: f32[D]` (optional) — empty if absent.
+Disabling `return_soft_prediction` only omits that field; it does not require
+clients to use a particular result class or array type.
 
-> **Normative change vs. current code.** Today `SegmentationModel.postprocess`
-> returns a bare `i32[H,W]` array instead of a result object when
-> `return_soft_prediction = false`. Under this spec the pipeline MUST always return
-> `SegmentationResult`; `return_soft_prediction = false` only leaves
-> `soft_prediction` empty.
+#### Detection
+- `bboxes` — one box per retained detection, represented by ordered
+  `(x_min, y_min, x_max, y_max)` corners in the original image coordinate
+  system, after configured duplicate removal (NMS). Coordinates are clipped to
+  image bounds and are continuous values; the contract does not require integer
+  rounding or a particular numeric type.
+- `labels` — final class indices after `label_shift`.
+- `scores` — confidence for each box, in `[0,1]`.
+- `label_names` (optional) — resolved class names corresponding to `labels`;
+  empty or omitted when names are unavailable.
+- `saliency_map` (optional) — per-class XAI activation maps.
+- `feature_vector` (optional) — model features.
 
-#### `DetectionResult`
-- `bboxes: i32[N,4]` — boxes in `output_coordinate_space` (default
-  `original_image_pixels`), always `xyxy` after decoding (see `box_format` for the
-  raw encoding).
-- `labels: int[N]` — final class indices (after `label_shift`).
-- `scores: f32[N][0,1]` — confidence per box.
-- `label_names: array<string>[N]` (optional) — resolved names, empty if no labels.
-- `saliency_map: u8[C,h,w]` (optional) — empty if absent.
-- `feature_vector: f32[D]` (optional) — empty if absent.
-
-#### `InstanceSegmentationResult`
-- `bboxes: i32[N,4]` — as in `DetectionResult`.
-- `labels: int[N]` — final class indices (after `label_shift`).
-- `scores: f32[N][0,1]`.
-- `masks` — when `postprocess_semantic_masks` is true, per-instance binary
-  masks `u8[N,H,W]` (`{0,1}` over the original image); otherwise the
-  decoder-produced masks at their native dimensions and value range.
-- `label_names: array<string>[N]` (optional).
-- `saliency_map: array<u8[h,w]>[C]` (optional) — per-class aggregated map.
-- `feature_vector: f32[D]` (optional).
+#### Instance segmentation
+- `bboxes`, `labels`, `scores`, and `label_names` have the same meanings as for
+  detection, with one aligned entry per retained instance.
+- `masks` — one mask associated with each retained instance. When
+  `postprocess_semantic_masks` is true, masks are cropped/resized/thresholded
+  according to `mask_postprocess` and cover the original image; these masks are
+  binary. Otherwise, masks are the decoder-produced per-instance masks before
+  those crop/resize/threshold operations, with dimensions and numeric values as
+  defined by the decoder.
+- `saliency_map` (optional) — per-class aggregated activation maps.
+- `feature_vector` (optional) — model features.
 
 ### `labels`
 
@@ -883,43 +991,17 @@ classes. Optional fields MAY be empty arrays when the model does not produce the
   `Label.name` / `pred_label`. Normative rules:
   - **Index base.** `labels[i]` is the name of final index `i`. For decoders with
     `label_shift = 1`, `labels[0]` is the background / ignored class.
-  - **"other" class.** For single-output classifiers whose logit count is
-    `len(labels) + 1`, the pipeline MUST prepend `"other"` as `labels[0]`
-    (current `ClassificationModel._verify_single_output` behavior). Exporters
-    SHOULD instead write the complete list so this rule never fires.
+  - **Complete class list.** Exporters MUST provide the complete ordered class
+    list, including any `"other"`, background, or ignored class that occupies a
+    model output index. Clients MUST NOT add labels or infer a missing class
+    from tensor dimensions. If the declared labels cannot account for all
+    output class indices required by the selected decoder, the client MUST
+    return an explicit metadata/model-contract error rather than guess.
   - **Missing labels.** Names are empty strings; indices are still returned.
 - **Used by:** **All models that output classes** — Classification,
   Semantic Segmentation (contour labels), Detection, Instance Segmentation.
 - **Required:** Required whenever names are expected in the result; strongly
   recommended for all class-producing models.
-
-### `output_coordinate_space`
-
-- **Stage:** Output
-- **Type:** enum string
-- **Possible values:** `original_image_pixels`, `normalized`, `n/a`.
-- **Description:** The coordinate frame of spatial outputs (boxes, masks).
-- **What it does:** Tells the client how to interpret returned coordinates. For
-  example, detection boxes are already rescaled to original image pixels, so the
-  client must not rescale them again.
-- **Used by:** **Detection, Instance Segmentation** — every model with spatial
-  outputs. Not needed by plain Classification (no coordinates).
-- **Required:** Required when the result contains spatial data.
-
-### `output_value_range`
-
-- **Stage:** Output
-- **Type:** XML object with role-named child elements whose `value` attributes
-  contain range descriptors.
-- **Possible values (examples):**
-  - `<output_value_range><scores value="f32[0,1]" /></output_value_range>`
-  - `<output_value_range><masks value="u8{0,1}" /></output_value_range>`
-- **Description:** The dtype and value range of each output role.
-- **What it does:** Enables correct interpretation/rendering of raw output tensors
-  without reading reference code.
-- **Used by:** Most notably **Instance Segmentation** (masks are `{0,1}`); useful
-  for all models so clients render/threshold outputs correctly.
-- **Required:** Recommended.
 
 ---
 
@@ -929,8 +1011,8 @@ classes. Optional fields MAY be empty arrays when the model does not produce the
 | Property | Classification | Semantic Segmentation | SSD / Detection | MaskRCNN | DETRInstSeg | Ultralytics YOLO Seg |
 |---|---|---|---|---|---|---|
 | `task` | classification | semantic_segmentation | detection | instance_segmentation | instance_segmentation | instance_segmentation |
-| result type (implied, not metadata) | `ClassificationResult` | `SegmentationResult` | `DetectionResult` | `InstanceSegmentationResult` | `InstanceSegmentationResult` | `InstanceSegmentationResult` |
-| `labels` | class list (+`"other"` rule) | class list | class list | background + classes | background + classes | class list |
+| output category | classification | semantic segmentation | detection | instance segmentation | instance segmentation | instance segmentation |
+| `labels` | complete class list | complete class list | complete class list | background + classes | background + classes | complete class list |
 | `input_layout` | NCHW/NHWC | NCHW/NHWC | NCHW/NHWC | NCHW/NHWC | NCHW/NHWC | NCHW/NHWC |
 | `input_roles` | image | image | image (+`image_info`=`resized_hw1` opt.) | image (+`image_info`=`resized_hw1` if segmentoly) | image | image |
 | `output_roles` | logits (+saliency, feature, raw_scores) | seg (+feature_vector) | boxes/class_indices/scores (+saliency, feature) | boxes/class_indices/masks (+scores, saliency, feature) | boxes/class_indices/masks | predictions/mask_coefficients/mask_prototypes |
@@ -944,9 +1026,7 @@ classes. Optional fields MAY be empty arrays when the model does not produce the
 | `nms` | — | — | configurable | configurable | configurable | configurable |
 | thresholds | `confidence_threshold` (multilabel) | `soft_threshold` | `confidence_threshold` | `confidence_threshold`, `mask_threshold` | `confidence_threshold`, `mask_threshold` | `confidence_threshold`, `mask_threshold` |
 | task options | `topk`, `output_raw_scores` | `return_soft_prediction` | — | `postprocess_semantic_masks` | `postprocess_semantic_masks` | `postprocess_semantic_masks` |
-| `decoder_constants` | — | `blur_strength` | — | expand_box_scale | — | `mask_channels` (typically 32) |
-| `output_coordinate_space` | n/a | original_image_pixels | original_image_pixels | original_image_pixels | original_image_pixels | original_image_pixels |
-| `output_value_range` | scores [0,1] | labels int / soft u8 | scores [0,1] | masks {0,1}, scores [0,1] | masks {0,1} | masks {0,1}, scores [0,1] |
+| `decoder_constants` | — | `blur_strength` | — | `expand_box_scale` | — | `mask_channels` |
 
 ### Additional wrappers
 
@@ -969,8 +1049,8 @@ task's column.
 | `mask_postprocess` | — | — | `ultralytics_box_crop` |
 | `nms` | agnostic, `nms_include_boundaries`, IoU 0.65 | per-class, IoU 0.7, max 30000 | configurable |
 | `confidence_threshold` | 0.5 | 0.25 | per export |
-| `decoder_constants` | strides `[8,16,32]` | — | `mask_channels` (typically 32) |
-| result type (implied, not metadata) | `DetectionResult` | `DetectionResult` | `InstanceSegmentationResult` |
+| `decoder_constants` | `strides` `[8,16,32]` | — | `mask_channels` |
+| output category | detection | detection | instance segmentation |
 
 ### Key observations
 
@@ -1000,9 +1080,10 @@ task's column.
 
 - **Publish the schema as a standalone artifact** (XML Schema (XSD) + prose spec),
   versioned independently of the Python package, so a C++/Rust/JS team can validate
-  `model_info` without any Python dependency. The artifact also includes the
-  [Result schema definitions](#result-schema-definitions), which clients use to
-  implement their own result types (result types are not part of `model_info`).
+  `model_metadata` without any Python dependency. The artifact also includes the
+  [Result field semantics](#result-field-semantics), which clients use to
+  implement their own result representations (result types are not part of
+  `model_metadata`).
 - **Ship conformance test vectors** — `(input, metadata, expected result)` tuples
   per `task` and per `decoder` value — so any implementation can prove parity with
   the Python reference. This replaces "read the Python to understand the pipeline".
@@ -1042,7 +1123,7 @@ Each plan follows the same shape:
 
 - **Modules** — current files/classes involved.
 - **Target** — the single generic pipeline class to introduce.
-- **Metadata to emit** — fields the exporter must write into `model_info`.
+- **Metadata to emit** — fields the exporter must write into `model_metadata`.
 - **Steps** — ordered refactor actions.
 - **Removable logic** — hardcoded branches/heuristics deleted once metadata drives it.
 
@@ -1085,8 +1166,9 @@ is replaced by per-decoder capability checks.
      instead of inspecting `out_channels`.
   2. Move blur/threshold/resize into the pipeline, parameterized by
      `decoder_constants`.
-  3. Always return `SegmentationResult` (leave `soft_prediction` empty when
-     `return_soft_prediction = false`) instead of a bare array.
+  3. Always expose the semantic segmentation result fields; omit
+     `soft_prediction` when `return_soft_prediction = false` rather than
+     changing the output contract to a bare array.
   4. Run `get_contours` as the `contours` derived output.
 - **Removable logic:** `_get_outputs` shape-length branching; `out_channels`
   heuristic; the bare-array return path.
@@ -1102,7 +1184,7 @@ is replaced by per-decoder capability checks.
   `nms_include_boundaries`); `confidence_threshold`; `resize_type`, `pad_value`,
   `interpolation_mode`, `scale_values`, `input_color_format`, `orig_*`;
   `labels`; `output_roles` + `output_layout`; `input_roles.image_info` with
-  `image_info_content`; YOLOX `decoder_constants` (strides, class counts).
+  `image_info_content`; YOLOX `decoder_constants.strides`.
 - **Steps:**
   1. Keep `_resize_detections`/NMS/label-naming as shared pipeline utilities.
   2. Replace SSD's try/except parser selection with explicit `output_roles` +
