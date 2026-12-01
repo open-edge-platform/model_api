@@ -30,8 +30,8 @@ Those values simply have to be captured explicitly as metadata during the same
 re-export, since static RT-info cannot reproduce the introspection.
 
 All properties defined by this contract live under the dedicated
-`model_metadata` root element runtime-info block. Keeping the new contract 
-beneath this single root prevents collisions with properties written by the legacy metadata format. 
+`model_metadata` root element runtime-info block. Keeping the new contract
+beneath this single root prevents collisions with properties written by the legacy metadata format.
 These properties are represented as structured XML elements rather than flattened into serialized
 strings. Each scalar is serialized as a `value` attribute on its element;
 objects use child elements named for their fields; lists use `item0`, `item1`,
@@ -74,6 +74,7 @@ here is the wire format for this contract.
 ## Execution plan
 
 ### Original models (Phase 1)
+
 1. After the contract is finalized, new library called `getipredict` is introduced in Geti repository.
   It must replace existing `model_api` pipelines with a new contract support only.
   Previous model metadata format support will remain in `model_api` for backward compatibility.
@@ -84,9 +85,10 @@ here is the wire format for this contract.
 
 ### Fine-tuned models (Phase 2)
 
-3. Library `getipredict` is extended to support all new contract fields including ones related to Geti fine-tuned models.
-4. Library `getitune` is updated to write both the old and new metadata formats to the exported models for backward compatibility.
-5. Geti is switched to use new `getipredict` library for inference.
+1. Library `getipredict` is extended to support all new contract fields including ones related to Geti fine-tuned models.
+2. Library `getitune` is updated to write both the old and new metadata formats to the exported models for backward compatibility.
+3. Geti is switched to use new `getipredict` library for inference.
+
 ---
 
 ## Table of Contents
@@ -97,7 +99,7 @@ here is the wire format for this contract.
    - [`task`](#task)
 3. [Preprocessing properties](#preprocessing-properties)
    - [`input_layout`](#input_layout)
-   - [`embedded_pre_postprocessing`](#embedded_pre_postprocessing)
+   - [`embedded_pre_processing`](#embedded_pre_processing)
    - [`resize_type`](#resize_type)
    - [`input_dtype` / `interpolation_mode` / `pad_value`](#input_dtype--interpolation_mode--pad_value)
    - [`orig_height` / `orig_width`](#orig_height--orig_width)
@@ -126,7 +128,7 @@ here is the wire format for this contract.
 8. [Governance notes for external clients](#governance-notes-for-external-clients)
 9. [Migration plan for existing Python modules](#migration-plan-for-existing-python-modules)
     - [Classification](#classification-migration)
-    - [Segmentation](#segmentation-migration)
+    - [Segmentation](#semantic-segmentation-migration)
     - [Detection](#detection-migration)
     - [Instance Segmentation](#instance-segmentation-migration)
 
@@ -188,7 +190,6 @@ plus the detailed per-stage fields.
 
 ---
 
-
 ## Preprocessing properties
 
 ### `input_layout`
@@ -235,11 +236,11 @@ plus the detailed per-stage fields.
 - **Type:** enum string
 - **Possible values:**
   - `stretch` — stretch to model size, no aspect preservation.
-  - `letterbox_top_left` — scale while preserving the aspect ratio, then add padding to the bottom/right side with 
+  - `letterbox_top_left` — scale while preserving the aspect ratio, then add padding to the bottom/right side with
     `pad_value`, keeping the original image at the top-left.
-  - `letterbox_centered` — scale while preserving the aspect ratio, then add padding to the sides while keeping 
+  - `letterbox_centered` — scale while preserving the aspect ratio, then add padding to the sides while keeping
     the original image centered.
-  - `center_crop` — scale until the target area is covered, then crop the excess symmetrically to achieve the 
+  - `center_crop` — scale until the target area is covered, then crop the excess symmetrically to achieve the
     target dimensions, preserves the aspect ratio but loses some original content.
 
   `RESIZE_TYPES` in `adapters/utils.py` is the authoritative list of modes
@@ -285,7 +286,6 @@ plus the detailed per-stage fields.
 - **Used by:** **Detection, Instance Segmentation** — any model that maps spatial
   outputs back
 - **Required:** when `embedded_pre_processing = true` and outputs are spatial
-
 
 ### `mean_values` / `scale_values` / `input_color_format`
 
@@ -467,6 +467,7 @@ plus the detailed per-stage fields.
     <mask_prototypes value="output1" index="1" />
   </output_roles>
   ```
+
 - **Required:** Yes.
 
 ### `output_layout`
@@ -888,6 +889,7 @@ plus the detailed per-stage fields.
 > **YOLO family — values to capture at export.** All models are re-exported to
 > carry the new metadata, so re-export itself is not YOLO-specific. What *is*
 > specific is where these wrappers get their parameters today:
+>
 > - `YOLOX`: strides `[8, 16, 32]` and grids built from the input size. The
 >   supported decoder requires exactly these strides in this order.
 >
@@ -937,6 +939,7 @@ detections/instances, `H`/`W` are original image dimensions, and `C` is the
 number of classes. Optional fields may be omitted or empty when not produced.
 
 #### Classification
+
 - `top_labels` — predictions ranked according to the selected classification
   decoder; each entry has a class `id`, its `name` when available, and a
   confidence `score` in `[0,1]`.
@@ -946,6 +949,7 @@ number of classes. Optional fields may be omitted or empty when not produced.
   `output_raw_scores` is enabled; values follow the declared `activation`.
 
 #### Semantic segmentation
+
 - `result_image` — a hard per-pixel class index produced by argmax.
 - `soft_prediction` (optional) — per-class probabilities or a single-channel
   confidence map, when `return_soft_prediction` is enabled.
@@ -956,6 +960,7 @@ Disabling `return_soft_prediction` only omits that field; it does not require
 clients to use a particular result class or array type.
 
 #### Detection
+
 - `bboxes` — one box per retained detection, represented by ordered
   `(x_min, y_min, x_max, y_max)` corners in the original image coordinate
   system, after configured duplicate removal (NMS). Coordinates are clipped to
@@ -969,6 +974,7 @@ clients to use a particular result class or array type.
 - `feature_vector` (optional) — model features.
 
 #### Instance segmentation
+
 - `bboxes`, `labels`, `scores`, and `label_names` have the same meanings as for
   detection, with one aligned entry per retained instance.
 - `masks` — one mask associated with each retained instance. When
@@ -1004,7 +1010,6 @@ clients to use a particular result class or array type.
   recommended for all class-producing models.
 
 ---
-
 
 ## Per-model mapping table
 
@@ -1087,14 +1092,16 @@ task's column.
 - **Ship conformance test vectors** — `(input, metadata, expected result)` tuples
   per `task` and per `decoder` value — so any implementation can prove parity with
   the Python reference. This replaces "read the Python to understand the pipeline".
+  >To be delivered as a separate artifact, versioned independently of the Python package.
 - **Capability negotiation without a profile.** A client advertises the set of
   `task`s it supports and, within each, the `decoder` / `mask_postprocess`
   values it implements. If a model requires an unsupported combination,
   the client fails cleanly. `task` + explicit fields are authoritative; there is no
   `pipeline_profile`.
-- **Keep `model_type` as a backward-compat alias.** When the new fields are absent,
-  derive them from `model_type` via a documented expansion table; when present, the
-  new fields are authoritative.
+- **Keep the old metadata contract for backward compatibility.** The existing
+  `model_api` continues to use the old contract. The new library uses only the
+  new contract; it MUST NOT derive new-contract fields from `model_type` or
+  otherwise fall back to the old contract.
 - **Unknown-field policy:** clients MUST ignore unknown keys within a major version
   (forward compatibility) but MUST reject unknown enum *values* in known fields
   (safety).
@@ -1109,123 +1116,3 @@ task's column.
 - **ONNX and other runtimes.** Which decoders a runtime supports is part of the
   client's capability declaration, not an allow-list in the model loader (today
   `Model.__init__` restricts `ONNXRuntimeAdapter` to a fixed set of wrappers).
-
----
-
-## Migration plan for existing Python modules
-
-This section maps each `task` to the concrete modules in
-`src/model_api/models/` and describes how to
-collapse the current per-model subclasses into **one generic pipeline per task**
-driven by the metadata above.
-
-Each plan follows the same shape:
-
-- **Modules** — current files/classes involved.
-- **Target** — the single generic pipeline class to introduce.
-- **Metadata to emit** — fields the exporter must write into `model_metadata`.
-- **Steps** — ordered refactor actions.
-- **Removable logic** — hardcoded branches/heuristics deleted once metadata drives it.
-
-A shared prerequisite for all tasks: implement the metadata reader on `Model`
-(parse `task`, `*_roles`, `output_layout`, `labels`, `decoder`,
-`decoder_constants`, …), a shared preprocessing builder driven
-by `resize_type` / `pad_value` / `interpolation_mode` / `input_dtype` /
-`intensity_config` / mean / scale / `orig_*`, and a `model_type → metadata`
-back-compat expansion table so
-un-migrated models keep loading. The ONNX adapter allow-list in `Model.__init__`
-is replaced by per-decoder capability checks.
-
-### Classification migration
-
-- **Modules:** `classification.py` (`ClassificationModel`).
-- **Target:** `ClassificationPipeline`.
-- **Metadata to emit:** `decoder` ∈ {`topk`,`multilabel`};
-  explicit `activation` ∈ {`softmax`,`sigmoid`,`none`}; `labels` (complete list,
-  including `"other"` if the model has it); `topk`; `output_raw_scores`;
-  `output_roles` for `logits`/`saliency_map`/`feature_vector`/`raw_scores`.
-- **Steps:**
-  1. Move multiclass/multilabel decoding into the pipeline keyed by `decoder`, not
-     by `self.params.multilabel` flags.
-  2. Replace `_get_non_xai_names` / `startswith` output sniffing with `output_roles`.
-  3. Replace the runtime `is_softmaxed(...)` guess with the explicit `activation`.
-- **Removable logic:** `_verify_single_output` shape checks and implicit
-  `"other"` label insertion, `is_softmaxed` heuristic, `_setup_*` flag branching,
-  XAI name string-matching.
-
-### Semantic Segmentation migration
-
-- **Modules:** `segmentation.py` (`SegmentationModel`,
-  `create_hard_prediction_from_soft_prediction`, `_get_activation_map`,
-  `get_contours`).
-- **Target:** `SegmentationPipeline`.
-- **Metadata to emit:** `decoder = seg_argmax`; `decoder_constants.blur_strength`;
-  `soft_threshold`; `return_soft_prediction`; `labels`; `output_roles` for `seg`/`feature_vector`.
-- **Steps:**
-  1. Drive the 3D-argmaxed vs 4D-logits branch from `output_layout`/`output_roles`
-     instead of inspecting `out_channels`.
-  2. Move blur/threshold/resize into the pipeline, parameterized by
-     `decoder_constants`.
-  3. Always expose the semantic segmentation result fields; omit
-     `soft_prediction` when `return_soft_prediction = false` rather than
-     changing the output contract to a bare array.
-  4. Run `get_contours` as the `contours` derived output.
-- **Removable logic:** `_get_outputs` shape-length branching; `out_channels`
-  heuristic; the bare-array return path.
-
-### Detection migration
-
-- **Modules:** `detection_model.py` (`DetectionModel` base, `_resize_detections`,
-  `_filter_detections`, NMS helpers), `ssd.py` (3 parsers), `yolo.py`
-  (`YOLOX`, `YOLOv5`/`YOLOv8`/`YOLO11`, `Params`).
-- **Target:** `DetectionPipeline` with decoders selected by `decoder` ∈
-  {`ssd_boxes`,`yolox`,`ultralytics`}.
-- **Metadata to emit:** `decoder`; `box_format`; NMS group (incl.
-  `nms_include_boundaries`); `confidence_threshold`; `resize_type`, `pad_value`,
-  `interpolation_mode`, `scale_values`, `input_color_format`, `orig_*`;
-  `labels`; `output_roles` + `output_layout`; `input_roles.image_info` with
-  `image_info_content`; YOLOX `decoder_constants.strides`.
-- **Steps:**
-  1. Keep `_resize_detections`/NMS/label-naming as shared pipeline utilities.
-  2. Replace SSD's try/except parser selection with explicit `output_roles` +
-     `box_format` (the DETR-based detectors exported as SSD use this path).
-  3. Port the YOLOX grid/stride decode into `yolox` (strides from metadata,
-     top-left padding via `resize_type`).
-  4. Collapse `YOLOv5`/`YOLOv8`/`YOLO11` into the `ultralytics` decoder (they are
-     already identical).
-  5. Apply exactly one NMS pass (drop YOLO's extra `_filter` pass).
-- **Removable logic:** `SingleOutputParser`/`MultipleOutputParser`/
-  `BoxesLabelsParser` auto-detection; `YOLO._get_output_info` graph/shape
-  introspection; YOLOX's custom `_resize_image`; per-wrapper `parameters()` default
-  overrides (become exported values); precision/rank checks in constructors (become
-  `output_layout`).
-
-### Instance Segmentation migration
-
-- **Modules:** `instance_segmentation.py` (`InstanceSegmentationModel`,
-  `MaskRCNNModel`, `DETRInstanceSegmentation`, `_segm_postprocess`,
-  `_full_image_mask_postprocess`, `_average_and_normalize`), plus the Ultralytics
-  segmentation wrapper.
-- **Target:** `InstanceSegmentationPipeline`.
-- **Metadata to emit:** `mask_postprocess` ∈
-  {`box_crop`,`full_image`,`ultralytics_box_crop`};
-  `label_shift`; `labels`; `postprocess_semantic_masks`; `mask_threshold`; NMS
-  group; `confidence_threshold`; `box_format`; `output_roles` + `output_layout`;
-  `input_roles.image_info` for the segmentoly variant. Ultralytics segmentation
-  additionally emits `decoder = ultralytics_segmentation`,
-  `decoder_constants.mask_channels`, and `output_roles` for `predictions`,
-  `mask_coefficients` (a view of the trailing coefficient channels in
-  `predictions`), and `mask_prototypes`.
-- **Steps:**
-  1. Replace the subclasses with one pipeline that calls `_segm_postprocess`
-     (`box_crop`) or `_full_image_mask_postprocess` (`full_image`) per metadata.
-  2. Drive `labels += _labels_shift` from `label_shift`, applied consistently to
-     both `labels` and `label_names`.
-  3. Replace `_get_outputs`/`_get_segmentoly_outputs` output detection with
-     `output_roles`; detect segmentoly via `input_roles` not `len(inputs) == 2`.
-  4. Decode Ultralytics prototype masks using the per-instance coefficient
-     vectors and shared prototype output, then apply `mask_postprocess` and
-     `mask_threshold`.
-- **Removable logic:** `MaskRCNNModel`/`DETRInstanceSegmentation` subclasses;
-  `_labels_shift` class var; shape-length output detection; `is_segmentoly` by
-  input count; class count derived from shapes.
