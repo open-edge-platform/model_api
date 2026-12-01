@@ -41,7 +41,7 @@ for numbers). For example:
 
 ```xml
 <model_metadata>
-    <metadata_schema_version value="1.0" />
+    <metadata_schema_version value="1.0.0" />
     <task value="detection" />
     <input_roles>
       <image value="input_tensor" />
@@ -70,8 +70,7 @@ here is the wire format for this contract.
 > 2. **Phase 2 — Models fine-tuned in Geti.** The same models after
 >    task-specific fine-tuning in Geti (custom label sets, datasets, and
 >    thresholds).
->
-> 
+
 ## Execution plan
 
 ### Original models (Phase 1)
@@ -157,13 +156,15 @@ plus the detailed per-stage fields.
 ### `metadata_schema_version`
 
 - **Stage:** Compat
-- **Type:** string (semver, e.g. `"1.0"`)
+- **Type:** string (semver, e.g. `"1.0.0"`)
 - **Possible values:** any valid semantic version.
 - **Description:** Version of this specification that the metadata conforms to.
 - **What it does:** A client compares the **major** version against the versions
   it implements. If the major is unknown, the client MUST refuse to run the model
-  rather than guess. Minor/patch increments are backward compatible (new optional
-  fields only).
+  rather than guess. Minor versions may add optional fields or decoder values
+  without changing existing meanings; clients that do not support a newly added
+  value MUST reject that model as unsupported. Patch versions do not change the
+  schema or behavior.
 - **Used by:** **All models.** Every model carries it so any client can decide,
   before touching tensors, whether it understands the metadata vocabulary at all.
 - **Required:** Yes.
@@ -203,7 +204,7 @@ plus the detailed per-stage fields.
   tensor to match the model input.
 - **Required:** Yes.
 
-### `embedded_pre_postprocessing`
+### `embedded_pre_processing`
 
 - **Stage:** Pre
 - **Type:** boolean
@@ -212,17 +213,21 @@ plus the detailed per-stage fields.
   intensity processing, channel repetition, and normalization where applicable,
   was **baked into the model graph at export time**.
 - **What it does:** Three cases must be distinguished:
-  1. `embedded_pre_postprocessing = true` — the graph already contains the
+  1. `embedded_pre_processing = true` — the graph already contains the
      specified preprocessing; the client feeds the raw image and MUST NOT repeat it.
-  2. `embedded_pre_postprocessing = false` and the client **can** embed preprocessing at
+  2. `embedded_pre_processing = false` and the client **can** embed preprocessing at
      load time (e.g. OpenVINO PrePostProcessor on a static-shape model) — the
      client builds graph-side preprocessing from the resize/mean/scale
      fields. This is what `model_api` does today for most static image models.
-  3. `embedded_pre_postprocessing = false` and the client **cannot** embed (dynamic shapes,
+  3. `embedded_pre_processing = false` and the client **cannot** embed (dynamic shapes,
      runtimes without PPP) — the client performs the full chain in host code.
 
-  Cases 2 and 3 MUST produce identical tensors; the choice is a client
-  implementation detail, not model metadata.
+  Cases 2 and 3 MUST produce preprocessing outputs with matching shapes and
+  geometry. After resize and before intensity conversion, channel conversion,
+  or mean/scale normalization, the maximum per-element absolute difference
+  MUST be at most `1.0` input intensity unit. Crop/padding placement and output
+  dimensions MUST match exactly. The choice of preprocessing location is a
+  client implementation detail, not model metadata.
 - **Used by:** **All models.** Models exported with PPP use `true`.
 - **Required:** Yes.
 
@@ -243,9 +248,7 @@ plus the detailed per-stage fields.
   implemented today; `letterbox_top_left` formalizes logic currently hardcoded
   in `YOLOX._resize_image`.
 - **Description:** Strategy used to resize the input to the model's spatial size.
-- **What it does:** Defines padding/scaling behavior. Each mode's exact padding
-  rule must be specified so coordinate inversion in postprocessing matches
-  (`ResizeMetadata` today).
+- **What it does:** Defines padding/scaling behavior.
 - **Used by:** **All image models**, and it must agree with box/mask rescaling.
 - **Required:** Yes (needed for coordinate inversion even when preprocessing is
   embedded).
@@ -260,9 +263,11 @@ plus the detailed per-stage fields.
   - `pad_value`: `0..65535` (default `0`; Ultralytics and YOLOX use `114`).
 - **Description:** Element type of the image fed to the pipeline, the resize
   interpolation, and the fill value for padded regions.
-- **What it does:** Ensures bit-exact preprocessing across clients. Today some of
-  these are hardcoded in wrappers (YOLOX pads with `114` in `_resize_image`), which
-  must become metadata.
+- **What it does:** Defines preprocessing consistently across clients. For
+  graph-side versus host-side resizing, resized pixel values MUST meet the
+  maximum absolute difference of `1.0` input intensity unit specified under
+  `embedded_pre_processing`. Today some of these settings are hardcoded in
+  wrappers (YOLOX pads with `114` in `_resize_image`), which must become metadata.
 - **Used by:** **All image models**; `pad_value` matters for every padding
   `resize_type`; `interpolation_mode = CUBIC` for transformer classifiers that
   require it.
@@ -281,7 +286,7 @@ plus the detailed per-stage fields.
   preprocessing is embedded.
 - **Used by:** **Detection, Instance Segmentation** — any model that maps spatial
   outputs back
-- **Required:** when `embedded_pre_postprocessing = true` and outputs are spatial
+- **Required:** when `embedded_pre_processing = true` and outputs are spatial
 
 
 ### `mean_values` / `scale_values` / `input_color_format`
@@ -305,9 +310,21 @@ plus the detailed per-stage fields.
   format before applying `mean_values` and `scale_values`. `mean_values` and
   `scale_values` are interpreted in the same channel order and MUST contain one
   value per input channel. There is no implicit reversal flag or default reversal.
+  This transform is applied after `intensity_config` and computes
+  `(intensity_output - mean_values) / scale_values` channel by channel.
+  Exporters MUST use `intensity_config.mode = scale_to_unit` with
+  `intensity_config.max_value = 255` for the common `pixel / 255` conversion.
+  `scale_values` is reserved for subsequent per-channel normalization, such as
+  dividing centered values by a per-channel standard deviation. If both
+  `intensity_config` and `scale_values` are set, both operations are applied in
+  that order; exporters MUST NOT encode the same range conversion in both
+  places. For example, `scale_to_unit` with `max_value = 255` MUST be paired
+  with identity `scale_values = [1,1,1]` when no further per-channel scaling is
+  needed. Using `scale_values = [255,255,255]` as well would divide by 255 twice.
 - **Used by:** **All RGB or BGR image models.** Ultralytics models use
-  `input_color_format = RGB` with `scale_values = [255, 255, 255]`; models that
-  retain the OpenCV BGR convention declare `BGR` explicitly.
+  `input_color_format = RGB`, `intensity_config.mode = scale_to_unit` with
+  `max_value = 255`, and identity `scale_values = [1,1,1]`; models that retain
+  the OpenCV BGR convention declare `BGR` explicitly.
 - **Required:** `input_color_format` is required for all three-channel image
   models. `mean_values` and `scale_values` are optional only when normalization
   is the identity transform (`mean_values = [0,0,0]`,
@@ -353,7 +370,10 @@ plus the detailed per-stage fields.
 - **What it does:** When enabled, repeat a single channel three times before
   resize; already three-channel input remains unchanged. Apply the intensity
   transform after resize and before color conversion and mean/scale
-  normalization. Convert intensity inputs to `f32` before arithmetic in every
+  normalization. `scale_to_unit` is the canonical way to express conversion
+  from an integer pixel range such as `0..255` to `0..1`; use
+  `scale_values` only for any additional per-channel normalization. Convert
+  intensity inputs to `f32` before arithmetic in every
   mode except `none`:
   - `none`: leave intensities unchanged.
   - `scale_to_unit`: compute `x / max_value`, without clipping.
@@ -406,21 +426,49 @@ plus the detailed per-stage fields.
 ### `output_roles`
 
 - **Stage:** Infer / Post
-- **Type:** XML object with role-named child elements whose `value` attributes
-  contain tensor names. For example:
+- **Type:** XML object with role-named child elements. Each role MAY specify a
+  tensor name in its `value` attribute, a zero-based output position in its
+  `index` attribute, or both. For example:
   `<output_roles><boxes value="boxes_tensor" /></output_roles>`.
-- **Possible roles:** `logits`, `boxes`, `labels`, `scores`, `masks`, `seg`,
+  For an unnamed output:
+  `<output_roles><boxes index="0" /></output_roles>`.
+- **Possible roles:** `logits`, `boxes`, `class_indices`, `scores`, `masks`, `seg`,
   `saliency_map`, `feature_vector`, `raw_scores`, `predictions` (fused
-  box/score/class tensor — Ultralytics, YOLOX).
-- **Description:** Maps logical output roles to actual model output tensor names.
+  box/score/class tensor — Ultralytics, YOLOX), `mask_coefficients` (per-instance
+  coefficients carried in Ultralytics segmentation predictions),
+  `mask_prototypes` (shared prototype masks for Ultralytics segmentation).
+- **Description:** Maps logical output roles to actual model output tensors by
+  name and/or position. Positions are zero-based and refer to the model's
+  declared output order.
 - **What it does:** Removes fragile heuristics such as shape-length branching,
   `startswith("TopK")` filtering, `find_layer_by_name`, and
-  `next(iter(outputs.values()))`. XAI outputs (`saliency_map`, `feature_vector`)
-  become declared rather than string-matched.
+  `next(iter(outputs.values()))`. Clients MUST resolve a role by tensor name
+  when that name is declared and available. If the name is absent from the
+  model or does not match an output, clients MUST use the declared `index` as
+  fallback when present. If neither a declared name resolves nor a valid
+  fallback index is available, the client MUST return an explicit metadata /
+  output-binding error; it MUST NOT guess by shape, output order, or select an
+  arbitrary output. An out-of-range index is an error. When both attributes are
+  present, the index MUST identify the same logical tensor as the name.
+  Exporters SHOULD include `index` for every role so unnamed outputs and
+  name mismatches have a deterministic fallback. XAI outputs (`saliency_map`,
+  `feature_vector`) become declared rather than string-matched.
 - **Used by:** **All models.** Essential for multi-output models —
-  **Instance Segmentation** (boxes/labels/masks), and
+  **Instance Segmentation** (boxes/class_indices/masks), and
   **Detection/Classification/Semantic Segmentation** with optional XAI
-  (`saliency_map`, `feature_vector`).
+  (`saliency_map`, `feature_vector`). Ultralytics instance segmentation uses
+  `predictions`, `mask_coefficients`, and `mask_prototypes`; the
+  `mask_coefficients` role refers to the coefficient-channel slice of
+  `predictions`, not a separate network output. Its `value` and `index` MUST
+  identify the same tensor as `predictions`. Example:
+
+  ```xml
+  <output_roles>
+    <predictions value="output0" index="0" />
+    <mask_coefficients value="output0" index="0" />
+    <mask_prototypes value="output1" index="1" />
+  </output_roles>
+  ```
 - **Required:** Yes.
 
 ### `output_layout`
@@ -431,12 +479,15 @@ plus the detailed per-stage fields.
   `<output_layout><boxes value="f32:Nx5" /></output_layout>`.
 - **Possible values (examples):** `"f32:1x1xNx7"` (SSD single output),
   `"f32:Nx5"` (boxes+score), `"f32:1x(4+C)xN"` (Ultralytics, transposed),
-  `"f32:1xNx(5+C)"` (YOLOX).
+  `"f32:1xNx(5+C)"` (YOLOX), `"f32:1x(4+C+M)xN"` (Ultralytics instance
+  segmentation predictions, including `M` mask-coefficient channels),
+  `"f32:1xMxHpxWp"` (Ultralytics prototype masks).
 - **Description:** Documented dtype and shape grammar for each output role.
 - **What it does:** Lets a client validate and index tensors deterministically and
   replaces the shape/precision checks currently scattered in constructors (e.g.
   Ultralytics requires `f32` and rank 3). Symbols `C` (classes) MUST be resolvable
-  from `labels` / `decoder_constants`, not inferred from shapes.
+  from `labels` / `decoder_constants`, not inferred from shapes. For
+  `ultralytics_segmentation`, `M` MUST match `decoder_constants.mask_channels`.
 - **Used by:** **Detection** (every decoder), **Instance Segmentation** (mask
   stacks). Informational for simple single-vector classifiers.
 - **Required:** Required for detection / instance segmentation decoders;
@@ -450,17 +501,18 @@ plus the detailed per-stage fields.
 
 - **Stage:** Post
 - **Type:** enum string
-- **Possible values:** `softmax`, `sigmoid`, `argmax`, `none`.
+- **Possible values:** `softmax`, `sigmoid`, `none`.
 - **Description:** Activation applied to raw logits before decoding.
-- **What it does:** Converts logits into probabilities (softmax/sigmoid), a class
-  index (argmax), or leaves them untouched (none). The spec must fix the axis and
-  numerical conventions. The value MUST be explicit: today `ClassificationModel`
+- **What it does:** Converts logits into probabilities (softmax/sigmoid) or
+  leaves them untouched (none). The spec must fix the axis and numerical conventions. The value
+  MUST be explicit: today `ClassificationModel`
   guesses at runtime with `is_softmaxed(...)` whether the model already applied
   softmax — a generic pipeline MUST NOT guess; exporters write `none` when the
   graph already outputs probabilities.
-- **Used by:** **Classification** (softmax multiclass / sigmoid multilabel / none),
-  **Semantic Segmentation** (argmax), **Instance Segmentation** and YOLO masks
-  (sigmoid/threshold); **YOLO family** uses `none` for Ultralytics/YOLOX.
+- **Used by:** **Classification** (softmax multiclass / sigmoid multilabel / none)
+  and other tasks whose model outputs require activation. Mask activation that
+  is intrinsic to a decoder (such as sigmoid in
+  `ultralytics_segmentation`) is defined by that decoder, not by this property.
 - **Required:** Yes for score-producing tasks.
 
 ### `decoder`
@@ -469,22 +521,112 @@ plus the detailed per-stage fields.
 - **Type:** enum string
 - **Possible values:**
   - Classification: `topk`, `multilabel`.
-  - Semantic Segmentation: `seg_argmax`.
+  - Semantic Segmentation: `seg_argmax` (includes per-pixel argmax).
   - Detection: `ssd_boxes` (SSD single / multi / boxes-labels outputs, also used by
     the DETR-based detectors exported as SSD), `yolox` (anchor-free grid × stride
-    decode), `ultralytics` (YOLOv5/v8/11, `[1,4+C,N]`, no objectness).
-  - Instance segmentation: `maskrcnn_crop`, `detr_fullmask`.
+    decode), `ultralytics` (YOLOv5/v8/11 detection, `[1,4+C,N]`, no objectness).
+  - Instance segmentation: `maskrcnn_crop`, `detr_fullmask`,
+    `ultralytics_segmentation` (Ultralytics YOLO segmentation with per-instance
+    mask coefficients and shared prototype masks).
   - Other: `none`.
 - **Description:** The named algorithm that turns activated outputs into the result
   structure.
-- **What it does:** Selects the decoding routine previously encoded by the Python
-  class name (e.g. `SSD` vs `YOLO`, `MaskRCNN` vs `DETRInstSeg`). Each value MUST
-  be defined to test-vector precision in the spec. These values are **variation
+- **What it does:** Selects the task decoding algorithm, which was previously
+  selected indirectly by the Python wrapper class (e.g. `SSD` vs `YOLO`,
+  `MaskRCNN` vs `DETRInstSeg`). The `seg_argmax` decoder applies argmax across
+  the class axis after any required
+  activation. `ultralytics_segmentation` decodes detections as in `ultralytics`,
+  reads each candidate's `M` coefficients from the trailing channels
+  `[4+C, 4+C+M)` of `predictions` (with `C` equal to the class-name list
+  length), and associates the coefficients with the corresponding detection through
+  confidence filtering and NMS. For each retained detection, it computes the
+  weighted sum of the `M` shared prototype masks and applies sigmoid to produce
+  its mask. The `ultralytics_box_crop` mask postprocess crops each mask to its
+  decoded box, resizes it to the original image with `LINEAR` interpolation,
+  then applies `mask_threshold` after resizing. Each value MUST be defined to
+  test-vector precision in the spec. These values are **variation
   points inside a single task pipeline**, not separate model implementations: the
   task pipeline implements each named decoder once and selects it from this field;
   it never branches on `model_type`.
+- **Normative decoder definitions:**
+  - `ssd_boxes`: for the single-output SSD form, each row has seven values in
+    this exact order:
+    `[image_id, class_index, confidence, x_min, y_min, x_max, y_max]`.
+    `image_id` is ignored for single-image inference. Coordinates are
+    normalized to model-input width/height (`box_format = xyxy_norm`). Return
+    `class_index`, `confidence`, and the four coordinates as the detection;
+    apply the declared confidence filtering, coordinate conversion, clipping,
+    and NMS. For the boxes-plus-score form, each row is
+    `[x_min, y_min, x_max, y_max, confidence]`; coordinates are pixel values
+    relative to model input before normalization. The separate-output form
+    uses the `boxes`, `scores`, and `class_indices` roles and preserves their
+    row alignment. No implicit column inference is allowed.
+  - `yolox`: input is a `predictions` tensor of shape `[1,N,5+C]`; each row
+    contains `[center_x, center_y, width, height, object_probability,
+    class_probability_0, ..., class_probability_(C-1)]`. The values at
+    positions 4 onward MUST already be probabilities. The model graph MUST
+    apply sigmoid to YOLOX objectness and class logits before exporting these
+    values, so both probability fields are in `[0,1]`; the client MUST NOT
+    apply sigmoid again. For each row, first discard it if
+    `object_probability <= confidence_threshold`. Multiply each remaining
+    class probability by the row's object probability, retain each
+    `(row, class)` pair whose resulting score is strictly greater than
+    `confidence_threshold`, and emit one candidate per retained pair with
+    that class index and score. Decode the box center and size using
+    `decoder_constants.strides`: for each stride `s`, construct the grid in
+    row-major order (`y` outer, `x` inner) with
+    `x = 0..input_width/s-1`, `y = 0..input_height/s-1`; concatenate grids
+    and stride values in the declared stride order. Then
+    `center = (raw_xy + grid_xy) * s`,
+    `size = exp(raw_wh) * s`; convert center-size to `xyxy`, divide all
+    coordinates by the letterbox resize scale, clip to original image bounds,
+    and apply NMS using class indices and the configured NMS properties.
+    The number/order of rows MUST match the concatenated grid and stride list.
+  - `maskrcnn_crop`: the `auto` value for
+    `decoder_constants.expand_box_scale` is derived from the unpadded square
+    raw-mask side length `M` as `(M + 2) / M`. Equivalently, after adding the
+    two-pixel zero border (one pixel on every side), it is
+    `padded_mask_size / (padded_mask_size - 2)`. Expand the box about its
+    center by this scale before resizing and placing the mask.
+  - `ultralytics_segmentation`: the model's `predictions` and prototype
+    outputs MUST use the layouts and `mask_channels` declared above. Each
+    candidate's first four values are center-x, center-y, width, and height;
+    the next `C` values are class probabilities; the trailing `M` values are
+    mask coefficients. Prototype output is `[1,M,Hp,Wp]`. Filter/NMS
+    candidates by the detection scores while preserving coefficient-row
+    alignment. For a retained candidate, compute the mask logits as the
+    coefficient-weighted sum over the `M` prototype planes, apply sigmoid,
+    then perform the declared mask crop/resize and threshold.
+- **Decoder ownership:** Each `decoder` value names a normative algorithm
+  implemented by the inference library's generic task pipeline, not by a
+  model-specific branch. Model exporters MUST provide the outputs, roles,
+  layouts, constants, and activation state required by that algorithm.
+  Export-time graph transformations that produce those specified inputs (for
+  example, YOLOX sigmoid probabilities) are allowed and MUST be declared by
+  the metadata. Exporters MUST NOT rely on undocumented, model-specific
+  postprocessing hidden in the graph as a substitute for a decoder. `none`
+  means the model already emits the task's final raw output schema documented
+  elsewhere in this contract; it does not authorize an arbitrary output
+  format.
+- **Implementation requirement:** A library claiming support for a task MUST
+  implement every decoder value for that task that it advertises as supported.
+  Decoders are not code supplied by model exporters and MUST NOT be implemented
+  through `model_type`-specific branches. Exporters may bake explicitly
+  declared preprocessing or activation operations into the graph, but must
+  still emit the output layout required by the selected decoder.
+- **Adding a decoder value:** A new value MUST NOT be introduced by an
+  exporter or client privately. A proposal MUST define its task, roles and
+  tensor layouts, complete algorithm and numerical conventions, required
+  metadata/defaults, and conformance vectors. It is added to this specification
+  and XML Schema with a minor schema-version increment; only then may exporters
+  emit it. Before advertising support, each library MUST implement it and pass
+  its conformance vectors. A library MUST reject an unknown or unsupported
+  decoder with an explicit unsupported-contract error before inference. It MUST
+  NOT silently fall back to another decoder, infer behavior from model identity,
+  or guess from tensor shapes.
 - **Used by:** **All models**, and it is the field that disambiguates same-`task`
-  variants: SSD vs the YOLO-family detection decoders; MaskRCNN vs DETRInstSeg.
+  variants: SSD vs the YOLO-family detection decoders; MaskRCNN vs DETRInstSeg
+  vs Ultralytics instance segmentation.
   Classification variants use `topk`/`multilabel`.
 - **Required:** Yes.
 
@@ -519,7 +661,7 @@ plus the detailed per-stage fields.
 
 - **Stage:** Post
 - **Type:** enum string
-- **Possible values:** `none`, `box_crop`, `full_image`.
+- **Possible values:** `box_crop`, `full_image`, `ultralytics_box_crop`.
 - **Description:** How a decoded instance mask is converted into a binary result mask.
 - **What it does:**
   - `box_crop` — crop and resize a small per-box mask to the expanded bounding-box
@@ -529,15 +671,18 @@ plus the detailed per-stage fields.
   - `full_image` — resize a full-image mask to `H × W` of the original image using
     bilinear (`LINEAR`) interpolation on a `float32` mask. Threshold the resized mask
     **after resizing** with `mask_threshold` (baseline `0.5`).
-  - `none` — preserve the decoded masks without resizing or thresholding.
+  - `ultralytics_box_crop` — use the Ultralytics prototype-mask decoder:
+    combine prototype masks with each detection's coefficients, apply sigmoid,
+    crop to the decoded box, resize to the original image using the
+    decoder-defined interpolation, and threshold after resizing.
 
   Values in the range `(0,1)` are not retained in result masks: every active
   postprocessing mode produces `u8{0,1}` masks. Interpolation is always `LINEAR` for
   the float mask; thresholding is not performed before resizing, because doing so
   would change interpolation artifacts and boundary placement.
-- **Used by:** **MaskRCNN** (`box_crop`), **DETRInstSeg** (`full_image`), and other
-  instance-segmentation decoders that use the corresponding raw-mask layout. Not
-  applicable to detection or semantic segmentation.
+- **Used by:** **MaskRCNN** (`box_crop`), **DETRInstSeg** (`full_image`), and
+  **Ultralytics instance segmentation** (`ultralytics_box_crop`). Not applicable
+  to detection or semantic segmentation.
 - **Required:** Required for instance segmentation.
 
 ### `nms` and NMS parameters
@@ -553,9 +698,9 @@ plus the detailed per-stage fields.
     the `+1` pixel convention (YOLOX).
 - **Description:** Non-maximum suppression configuration.
 - **What it does:** Removes overlapping duplicate detections/instances. Exactly one
-  NMS pass is applied by the pipeline; the extra same-class `_filter` pass that
-  `YOLO._parse_outputs` currently runs after `_calculate_nms` is folded into this
-  single pass.
+  NMS pass is applied by the pipeline. Values in the model file are defaults;
+  a caller-supplied runtime override MUST take precedence. If neither a runtime
+  override nor a model-file value is supplied, use the documented default.
 - **Used by:** **SSD / YOLO family Detection** and **Instance Segmentation**
   (MaskRCNN/DETRInstSeg). Irrelevant to classification and semantic segmentation.
 - **Required:** Optional (detection/instance seg only).
@@ -568,9 +713,12 @@ plus the detailed per-stage fields.
   - `confidence_threshold` (default `0.5`) — filter low-confidence predictions
     (detection, instance seg, multilabel classification).
   - `soft_threshold` (default `-inf`) — per-pixel confidence for semantic segmentation.
-  - `mask_threshold` — binarization cutoff for decoded masks (instance seg `0.5`).
+  - `mask_threshold` (default `0.5`) — binarization cutoff for decoded masks.
 - **Description:** Confidence cutoffs applied during decoding.
 - **What it does:** Controls which predictions/pixels survive into the result.
+  Values in the model file are defaults; a caller-supplied runtime override MUST
+  take precedence. If neither a runtime override nor a model-file value is
+  supplied, use the documented default.
 - **Used by:** `confidence_threshold` → **Detection, Instance Seg,
   multilabel Classification**; `soft_threshold` → **Semantic Segmentation**;
   `mask_threshold` → **Instance Seg**. Each task uses only the thresholds relevant
@@ -589,8 +737,14 @@ plus the detailed per-stage fields.
   - **Semantic Segmentation:** `return_soft_prediction` (bool, default `true`) — fill
     `soft_prediction`.
   - **Instance segmentation:** `postprocess_semantic_masks` (bool, default
-    `true`) — `true`: masks expanded to full image per `mask_postprocess`;
-    `false`: raw per-instance masks are returned.
+    `true`) — controls whether the `mask_postprocess` algorithm is applied;
+    `false` bypasses its crop/resize/threshold operations and returns the
+    decoder-produced per-instance masks at their native dimensions. Decoder
+    operations still apply (for example, Ultralytics coefficient combination
+    and sigmoid). `mask_postprocess` selects the algorithm used when this option
+    is `true`; it is not an enable/disable switch. There is no
+    `mask_postprocess="none"` value, avoiding a duplicate way to disable the
+    same processing.
 - **Description:** Switches that change *which* result fields are produced or how
   they are resolved, without changing the decoder algorithm.
 - **What it does:** Lets one task pipeline serve all output variants of a task.
@@ -604,20 +758,21 @@ plus the detailed per-stage fields.
   element names and lists use indexed `item0`, `item1`, etc. child elements.
 - **Possible values (examples):**
   - MaskRCNN:
-    `<decoder_constants><expand_box_scale value="auto" /><mask_threshold value="0.5" /></decoder_constants>`
-  - DETR-Seg:
-    `<decoder_constants><mask_threshold value="0.5" /></decoder_constants>`
+    `<decoder_constants><expand_box_scale value="auto" /></decoder_constants>`
   - Semantic Segmentation:
     `<decoder_constants><blur_strength value="-1" /></decoder_constants>`
   - YOLOX:
     `<decoder_constants><strides><item0 value="8" /><item1 value="16" /><item2 value="32" /></strides></decoder_constants>`
+  - Ultralytics instance segmentation:
+    `<decoder_constants><mask_channels value="32" /></decoder_constants>`
 - **Description:** Externalizes constants that are currently hardcoded in Python and
   therefore invisible to non-shared-codebase clients.
-- **What it does:** Provides every numeric constant a client needs to reproduce
-  mask or YOLO-family decoding exactly.
+- **What it does:** Provides decoder-specific constants needed to reproduce
+  mask or YOLO-family decoding.
 - **Used by:** **MaskRCNN/DETRInstSeg** (mask constants), **Semantic Segmentation**
-  (`blur_strength`), **YOLO family** (grids / strides / class count). Not needed by
-  plain Classification.
+  (`blur_strength`), **YOLO family** (grids / strides / class count), and
+  **Ultralytics instance segmentation** (`mask_channels`; typically `32`). Not
+  needed by plain Classification.
 - **Required:** Required whenever the chosen `decoder` relies on such constants.
 
 > **YOLO family — values to capture at export.** All models are re-exported to
@@ -627,8 +782,12 @@ plus the detailed per-stage fields.
 >
 > A metadata-only detection pipeline **cannot** perform this introspection, so
 > these fields MUST be captured explicitly in `decoder_constants` (and output
-> order in `output_roles`). Ultralytics (v5/8/11) need only `labels` and
-> `output_layout`.
+> order in `output_roles`). Ultralytics detection (v5/8/11) needs only `labels`
+> and `output_layout`; Ultralytics instance segmentation additionally declares
+> `mask_channels` and the `mask_coefficients` / `mask_prototypes` roles.
+> YOLOX exports MUST provide objectness and class probabilities (already passed
+> through sigmoid in the model graph); the client multiplies those probabilities
+> as specified under [`decoder`](#decoder).
 
 ---
 
@@ -706,9 +865,9 @@ classes. Optional fields MAY be empty arrays when the model does not produce the
 - `bboxes: i32[N,4]` — as in `DetectionResult`.
 - `labels: int[N]` — final class indices (after `label_shift`).
 - `scores: f32[N][0,1]`.
-- `masks: u8[N,H,W] | u8[N,h,w]` — per-instance binary masks; full-image
-  (`{0,1}` over `H×W`) when `mask_postprocess` resizes to the image, otherwise the
-  raw per-box mask.
+- `masks` — when `postprocess_semantic_masks` is true, per-instance binary
+  masks `u8[N,H,W]` (`{0,1}` over the original image); otherwise the
+  decoder-produced masks at their native dimensions and value range.
 - `label_names: array<string>[N]` (optional).
 - `saliency_map: array<u8[h,w]>[C]` (optional) — per-class aggregated map.
 - `feature_vector: f32[D]` (optional).
@@ -767,50 +926,51 @@ classes. Optional fields MAY be empty arrays when the model does not produce the
 
 ## Per-model mapping table
 
-| Property | Classification | Semantic Segmentation | SSD / Detection | MaskRCNN | DETRInstSeg |
-|---|---|---|---|---|---|
-| `task` | classification | semantic_segmentation | detection | instance_segmentation | instance_segmentation |
-| result type (implied, not metadata) | `ClassificationResult` | `SegmentationResult` | `DetectionResult` | `InstanceSegmentationResult`| `InstanceSegmentationResult` |
-| `labels` | class list (+`"other"` rule) | class list | class list | background + classes | background + classes |
-| `input_layout` | NCHW/NHWC | NCHW/NHWC | NCHW/NHWC | NCHW/NHWC | NCHW/NHWC |
-| `input_roles` | image | image | image (+`image_info`=`resized_hw1` opt.) | image (+`image_info`=`resized_hw1` if segmentoly) | image |
-| `output_roles` | logits (+saliency, feature, raw_scores) | seg (+feature_vector) | boxes/labels/scores (+saliency, feature) | boxes/labels/masks (+scores, saliency, feature) | boxes/labels/masks |
-| `embedded_pre_postprocessing` | per export | per export | per export | per export | per export |
-| `resize_type` | stretch | stretch | stretch / letterbox_top_left | letterbox_top_left | letterbox_top_left |
-| `activation` | softmax / sigmoid / none (explicit) | argmax (+optional blur/thresh) | none (decoded in graph) | — | — |
-| `decoder` | topk / multilabel | seg_argmax | ssd_boxes | maskrcnn_crop | detr_fullmask |
-| `box_format` | — | — | xyxy_norm | xyxy_pixel | xyxy_pixel |
-| `label_shift` | 0 | 0 | 0 | **1** | **1** |
-| `mask_postprocess` | — | — | — | box_crop | full_image |
-| `nms` | — | — | configurable | configurable | configurable |
-| thresholds | `confidence_threshold` (multilabel) | `soft_threshold` | `confidence_threshold` | `confidence_threshold`, `mask_threshold` | `confidence_threshold`, `mask_threshold` |
-| task options | `topk`, `output_raw_scores` | `return_soft_prediction` | — | `postprocess_semantic_masks` | `postprocess_semantic_masks` |
-| `decoder_constants` | — | `blur_strength` | — | expand_box scale, mask>0.5 | mask>0.5 |
-| `output_coordinate_space` | n/a | original_image_pixels | original_image_pixels | original_image_pixels | original_image_pixels |
-| `output_value_range` | scores [0,1] | labels int / soft u8 | scores [0,1] | masks {0,1}, scores [0,1] | masks {0,1} |
+| Property | Classification | Semantic Segmentation | SSD / Detection | MaskRCNN | DETRInstSeg | Ultralytics YOLO Seg |
+|---|---|---|---|---|---|---|
+| `task` | classification | semantic_segmentation | detection | instance_segmentation | instance_segmentation | instance_segmentation |
+| result type (implied, not metadata) | `ClassificationResult` | `SegmentationResult` | `DetectionResult` | `InstanceSegmentationResult` | `InstanceSegmentationResult` | `InstanceSegmentationResult` |
+| `labels` | class list (+`"other"` rule) | class list | class list | background + classes | background + classes | class list |
+| `input_layout` | NCHW/NHWC | NCHW/NHWC | NCHW/NHWC | NCHW/NHWC | NCHW/NHWC | NCHW/NHWC |
+| `input_roles` | image | image | image (+`image_info`=`resized_hw1` opt.) | image (+`image_info`=`resized_hw1` if segmentoly) | image | image |
+| `output_roles` | logits (+saliency, feature, raw_scores) | seg (+feature_vector) | boxes/class_indices/scores (+saliency, feature) | boxes/class_indices/masks (+scores, saliency, feature) | boxes/class_indices/masks | predictions/mask_coefficients/mask_prototypes |
+| `embedded_pre_processing` | per export | per export | per export | per export | per export | per export |
+| `resize_type` | stretch | stretch | stretch / letterbox_top_left | letterbox_top_left | letterbox_top_left | letterbox_centered |
+| `activation` | softmax / sigmoid / none (explicit) | none | none (decoded in graph) | — | — | none |
+| `decoder` | topk / multilabel | seg_argmax | ssd_boxes | maskrcnn_crop | detr_fullmask | ultralytics_segmentation |
+| `box_format` | — | — | xyxy_norm | xyxy_pixel | xyxy_pixel | cxcywh_pixel |
+| `label_shift` | 0 | 0 | 0 | **1** | **1** | 0 |
+| `mask_postprocess` | — | — | — | box_crop | full_image | ultralytics_box_crop |
+| `nms` | — | — | configurable | configurable | configurable | configurable |
+| thresholds | `confidence_threshold` (multilabel) | `soft_threshold` | `confidence_threshold` | `confidence_threshold`, `mask_threshold` | `confidence_threshold`, `mask_threshold` | `confidence_threshold`, `mask_threshold` |
+| task options | `topk`, `output_raw_scores` | `return_soft_prediction` | — | `postprocess_semantic_masks` | `postprocess_semantic_masks` | `postprocess_semantic_masks` |
+| `decoder_constants` | — | `blur_strength` | — | expand_box_scale | — | `mask_channels` (typically 32) |
+| `output_coordinate_space` | n/a | original_image_pixels | original_image_pixels | original_image_pixels | original_image_pixels | original_image_pixels |
+| `output_value_range` | scores [0,1] | labels int / soft u8 | scores [0,1] | masks {0,1}, scores [0,1] | masks {0,1} | masks {0,1}, scores [0,1] |
 
 ### Additional wrappers
 
 Wrappers not shown above, listed by the fields where they differ from their
 task's column.
 
-| Property | YOLOX | YOLOv5 / v8 / 11 (Ultralytics) |
-|---|---|---|
-| `task` | detection | detection |
-| `decoder` | `yolox` | `ultralytics` |
-| `input_roles` | image | image |
-| `output_roles` | `predictions` | `predictions` |
-| `output_layout` | `f32:1xNx(5+C)` | `f32:1x(4+C)xN` |
-| `resize_type` | letterbox_top_left | letterbox_centered |
-| `pad_value` / `interpolation_mode` | 114 / LINEAR | 114 / LINEAR |
-| `scale_values` / `input_color_format` | per-model | `[255, 255, 255]` / `RGB` |
-| `activation` | none | none |
-| `box_format` | `cxcywh_pixel` | `cxcywh_pixel` |
-| `label_shift` | 0 | 0 |
-| `nms` | agnostic, `nms_include_boundaries`, IoU 0.65 | per-class, IoU 0.7, max 30000 |
-| `confidence_threshold` | 0.5 | 0.25 |
-| `decoder_constants` | strides `[8,16,32]` | — |
-| result type (implied, not metadata) | `DetectionResult` | `DetectionResult` |
+| Property | YOLOX | YOLOv5 / v8 / 11 (Ultralytics) detection | YOLOv5 / v8 / 11 (Ultralytics) segmentation |
+|---|---|---|---|
+| `task` | detection | detection | instance_segmentation |
+| `decoder` | `yolox` | `ultralytics` | `ultralytics_segmentation` |
+| `input_roles` | image | image | image |
+| `output_roles` | `predictions` | `predictions` | `predictions`, `mask_coefficients` (alias of `predictions`), `mask_prototypes` |
+| `output_layout` | `f32:1xNx(5+C)` | `f32:1x(4+C)xN` | predictions: `f32:1x(4+C+M)xN`; coefficients: trailing `M` channels; prototypes: `f32:1xMxHpxWp` |
+| `resize_type` | letterbox_top_left | letterbox_centered | letterbox_centered |
+| `pad_value` / `interpolation_mode` | 114 / LINEAR | 114 / LINEAR | 114 / LINEAR |
+| `intensity_config` / `scale_values` / `input_color_format` | per-model | `scale_to_unit` (`max_value=255`) / `[1,1,1]` / `RGB` | `scale_to_unit` (`max_value=255`) / `[1,1,1]` / `RGB` |
+| `activation` | none | none | none |
+| `box_format` | `cxcywh_pixel` | `cxcywh_pixel` | `cxcywh_pixel` |
+| `label_shift` | 0 | 0 | 0 |
+| `mask_postprocess` | — | — | `ultralytics_box_crop` |
+| `nms` | agnostic, `nms_include_boundaries`, IoU 0.65 | per-class, IoU 0.7, max 30000 | configurable |
+| `confidence_threshold` | 0.5 | 0.25 | per export |
+| `decoder_constants` | strides `[8,16,32]` | — | `mask_channels` (typically 32) |
+| result type (implied, not metadata) | `DetectionResult` | `DetectionResult` | `InstanceSegmentationResult` |
 
 ### Key observations
 
@@ -819,8 +979,10 @@ task's column.
 - **`mask_postprocess`** is the main difference between the two
   instance-segmentation decoders (`box_crop` / `full_image`).
 - **Preprocessing location is a client choice**, not model metadata: only models
-  with `embedded_pre_postprocessing = true` have it baked in; for the rest a client either
-  builds graph PPP at load time or runs host-side code, with identical results.
+  with `embedded_pre_processing = true` have it baked in; for the rest a client either
+  builds graph PPP at load time or runs host-side code. Both paths MUST meet the
+  geometry and `1.0` input-intensity-unit tolerance defined under
+  `embedded_pre_processing`.
 - **`decoder_constants`** is where the currently-invisible Python constants live;
   without externalizing these, a non-shared-codebase client cannot reproduce mask
   or YOLO-family outputs.
@@ -859,8 +1021,10 @@ task's column.
   fields a generic per-task pipeline reproduces every model with no per-model
   branches. The decoder needing extra attention during export is the YOLO family
   (`YOLOX`), whose currently introspected or hardcoded parameters must be captured
-  as explicit `decoder_constants`; all other decoders (Ultralytics, SSD, MaskRCNN,
-  DETR-Seg, Classification, Segmentation) carry their config directly.
+  as explicit `decoder_constants`; Ultralytics instance segmentation additionally
+  requires its mask-channel count and prototype/coefficients output roles.
+  Other decoders (Ultralytics detection, SSD, MaskRCNN, DETR-Seg, Classification,
+  Segmentation) carry their config directly.
 - **ONNX and other runtimes.** Which decoders a runtime supports is part of the
   client's capability declaration, not an allow-list in the model loader (today
   `Model.__init__` restricts `ONNXRuntimeAdapter` to a fixed set of wrappers).
@@ -958,12 +1122,18 @@ is replaced by per-decoder capability checks.
 
 - **Modules:** `instance_segmentation.py` (`InstanceSegmentationModel`,
   `MaskRCNNModel`, `DETRInstanceSegmentation`, `_segm_postprocess`,
-  `_full_image_mask_postprocess`, `_average_and_normalize`).
+  `_full_image_mask_postprocess`, `_average_and_normalize`), plus the Ultralytics
+  segmentation wrapper.
 - **Target:** `InstanceSegmentationPipeline`.
-- **Metadata to emit:** `mask_postprocess` ∈ {`box_crop`,`full_image`};
+- **Metadata to emit:** `mask_postprocess` ∈
+  {`box_crop`,`full_image`,`ultralytics_box_crop`};
   `label_shift`; `labels`; `postprocess_semantic_masks`; `mask_threshold`; NMS
   group; `confidence_threshold`; `box_format`; `output_roles` + `output_layout`;
-  `input_roles.image_info` for the segmentoly variant.
+  `input_roles.image_info` for the segmentoly variant. Ultralytics segmentation
+  additionally emits `decoder = ultralytics_segmentation`,
+  `decoder_constants.mask_channels`, and `output_roles` for `predictions`,
+  `mask_coefficients` (a view of the trailing coefficient channels in
+  `predictions`), and `mask_prototypes`.
 - **Steps:**
   1. Replace the subclasses with one pipeline that calls `_segm_postprocess`
      (`box_crop`) or `_full_image_mask_postprocess` (`full_image`) per metadata.
@@ -971,6 +1141,9 @@ is replaced by per-decoder capability checks.
      both `labels` and `label_names`.
   3. Replace `_get_outputs`/`_get_segmentoly_outputs` output detection with
      `output_roles`; detect segmentoly via `input_roles` not `len(inputs) == 2`.
+  4. Decode Ultralytics prototype masks using the per-instance coefficient
+     vectors and shared prototype output, then apply `mask_postprocess` and
+     `mask_threshold`.
 - **Removable logic:** `MaskRCNNModel`/`DETRInstanceSegmentation` subclasses;
   `_labels_shift` class var; shape-length output detection; `is_segmentoly` by
   input count; class count derived from shapes.
