@@ -61,7 +61,7 @@ tests = [
 ]
 docs = []
 lint = [
-    "ruff==0.17.6",
+    "ruff==0.17.8",
 ]
 
 [tool.uv]
