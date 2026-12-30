@@ -1,13 +1,15 @@
 # OpenVINO Model API
 
-[![PyPI](https://img.shields.io/pypi/v/openvino-model-api)](https://pypi.org/project/openvino-model-api)
-[![Downloads](https://static.pepy.tech/personalized-badge/openvino-model-api?period=total&units=international_system&left_color=grey&right_color=green&left_text=PyPI%20Downloads)](https://pepy.tech/project/openvino-model-api)
-
-[![Pre-Merge Test](https://github.com/open-edge-platform/model_api/actions/workflows/pre_commit.yml/badge.svg)](https://github.com/open-edge-platform/model_api/actions/workflows/pre_commit.yml)
-[![Build Docs](https://github.com/open-edge-platform/model_api/actions/workflows/docs.yml/badge.svg)](https://github.com/open-edge-platform/model_api/actions/workflows/docs.yml)
-
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/open-edge-platform/model_api/badge)](https://scorecard.dev/viewer/?uri=github.com/open-edge-platform/model_api)
+> [!IMPORTANT]
+> **Model API has moved.**
+>
+> Since version 0.5.0, this project is developed in the **[geti](https://github.com/open-edge-platform/geti/tree/develop/libraries/model_api)** repository.
+>
+> This repository contains the source code and history for Model API versions up to 0.4.8; it is no longer maintained, please do not submit issues or PRs here.
+>
+> **For new features, bug fixes, documentation, and releases, please use the new repository:**
+>
+> 👉 **[https://github.com/open-edge-platform/geti/tree/develop/libraries/model_api](https://github.com/open-edge-platform/geti/tree/develop/libraries/model_api)**
 
 ## Introduction
 
