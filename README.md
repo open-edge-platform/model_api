@@ -1,7 +1,5 @@
 # OpenVINO Model API
 
-
-
 > [!IMPORTANT]
 > **Model API has moved.**
 >
@@ -12,7 +10,6 @@
 > **For new features, bug fixes, documentation, and releases, please use the new repository:**
 >
 > 👉 **[https://github.com/open-edge-platform/geti/tree/develop/libraries/model_api](https://github.com/open-edge-platform/geti/tree/develop/libraries/model_api)**
-
 
 ## Introduction
 
